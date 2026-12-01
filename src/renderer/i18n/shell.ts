@@ -118,6 +118,7 @@ export const shell: Dict = {
     'serial.portDisconnected': 'Порт {port} отключён — выберите актуальный порт',
     'serial.portNotFound': 'Порт {port} не найден. Подключите плату и обновите список портов.',
     'serial.reconnectFailed': 'Плата перезагрузилась, но порт не появился — выберите его вручную.',
+    'serial.reconnecting': 'Порт закрыт — переподключаю плату…',
 
     'status.ready': 'Готово',
     'status.compiling': 'Компиляция…',
@@ -332,6 +333,7 @@ export const shell: Dict = {
     'serial.portDisconnected': 'Port {port} disconnected — choose an available port',
     'serial.portNotFound': 'Port {port} was not found. Connect the board and refresh the port list.',
     'serial.reconnectFailed': 'The board rebooted but no port appeared — select it manually.',
+    'serial.reconnecting': 'Port closed — reconnecting to the board…',
 
     'status.ready': 'Ready',
     'status.compiling': 'Compiling…',

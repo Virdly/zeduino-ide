@@ -315,16 +315,17 @@ export const useApp = create<AppStore>((set, get) => ({
       const wasRunning = state.running
       set({ monitor: { ...state, running: e.running, port: e.port ?? state.port, baud: e.baud ?? state.baud, error: e.error } })
       if (!e.running && e.error) {
-        get().showToast('error', e.error)
+        // Do not flash a red toast for the normal ESP32-S3 re-enumeration;
+        // the reconnect below will restore the port in a few hundred ms.
         void get().refreshSerialPorts()
-        // A board on native USB (ESP32-S3/RP2040) can re-enumerate as another
-        // COM port right after the port is opened or after a reset. Try to
-        // find it and reconnect automatically, like the Arduino IDE does.
         const lastPort = e.port || state.port || get().settings.arduino.port
         if (wasRunning && lastPort) {
+          get().showToast('info', get().t()('serial.reconnecting'))
           window.setTimeout(() => {
             void get().reconnectMonitor(lastPort)
-          }, 400)
+          }, 50)
+        } else {
+          get().showToast('error', e.error)
         }
       }
     })
@@ -977,15 +978,15 @@ export const useApp = create<AppStore>((set, get) => ({
     const t = get().t()
     const deadline = Date.now() + timeoutMs
     try {
-      // Give the board time to leave the bootloader and re-enumerate.
-      await delay(1_200)
+      // ESP32-S3/RP2040 re-enumerate the USB CDC port on reset. Poll fast and
+      // reopen immediately so the setup() output is not lost.
       while (Date.now() < deadline) {
-        await get().refreshSerialPorts(true)
-        const ports = get().serialPorts
+        const list = await window.api.arduino.serialPorts(true)
+        set({ serialPorts: list })
         const candidate =
-          ports.find((entry) => entry.port.toUpperCase() === previousPort.toUpperCase()) ||
-          ports.find((entry) => entry.port.toUpperCase() !== 'COM1' && USB_SERIAL_RE.test(entry.description || '')) ||
-          ports.find((entry) => entry.port.toUpperCase() !== 'COM1')
+          list.find((entry) => entry.port.toUpperCase() === previousPort.toUpperCase()) ||
+          list.find((entry) => entry.port.toUpperCase() !== 'COM1' && USB_SERIAL_RE.test(entry.description || '')) ||
+          list.find((entry) => entry.port.toUpperCase() !== 'COM1')
         if (candidate) {
           if (get().settings.arduino.port.toUpperCase() !== candidate.port.toUpperCase()) {
             await get().updateSettings({ arduino: { port: candidate.port } })
@@ -994,7 +995,7 @@ export const useApp = create<AppStore>((set, get) => ({
           await get().startMonitor(candidate.port, true)
           if (get().monitor.running) return
         }
-        await delay(700)
+        await delay(200)
       }
       get().showToast('warning', t('serial.reconnectFailed'))
     } finally {
