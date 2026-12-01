@@ -17,6 +17,7 @@ import { createTranslator } from '../i18n'
 
 const USB_SERIAL_RE = /(usb|ch340|ch341|cp210|ftdi|silicon|prolific|wch|arduino|esp|rp2040|pico|acm|cmsis)/i
 let lastDisconnectedPort = ''
+let monitorReconnectInFlight = false
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -172,6 +173,7 @@ export interface AppStore {
   refreshPorts(): Promise<void>
   refreshSerialPorts(force?: boolean): Promise<void>
   reconnectAfterUpload(previousPort: string): Promise<void>
+  reconnectMonitor(previousPort: string, timeoutMs?: number): Promise<void>
   setBoard(fqbn: string): Promise<void>
   setPort(port: string): void
   setBaud(baud: number): Promise<void>
@@ -181,7 +183,7 @@ export interface AppStore {
   upload(): Promise<void>
   cancelRun(): Promise<void>
   toggleMonitor(): Promise<void>
-  startMonitor(portOverride?: string): Promise<void>
+  startMonitor(portOverride?: string, silent?: boolean): Promise<void>
   stopMonitor(): Promise<void>
   sendSerial(text: string): Promise<void>
   clearSerial(): void
@@ -310,10 +312,20 @@ export const useApp = create<AppStore>((set, get) => ({
     })
     api.monitor.onState((e) => {
       const state = get().monitor
+      const wasRunning = state.running
       set({ monitor: { ...state, running: e.running, port: e.port ?? state.port, baud: e.baud ?? state.baud, error: e.error } })
       if (!e.running && e.error) {
         get().showToast('error', e.error)
         void get().refreshSerialPorts()
+        // A board on native USB (ESP32-S3/RP2040) can re-enumerate as another
+        // COM port right after the port is opened or after a reset. Try to
+        // find it and reconnect automatically, like the Arduino IDE does.
+        const lastPort = e.port || state.port || get().settings.arduino.port
+        if (wasRunning && lastPort) {
+          window.setTimeout(() => {
+            void get().reconnectMonitor(lastPort)
+          }, 400)
+        }
       }
     })
     api.project.onChanged((info) => {
@@ -921,11 +933,11 @@ export const useApp = create<AppStore>((set, get) => ({
     else await get().startMonitor()
   },
 
-  startMonitor: async (portOverride?: string) => {
+  startMonitor: async (portOverride?: string, silent = false) => {
     const t = get().t()
     const port = (portOverride || get().settings.arduino.port || get().monitor.port).trim()
     if (!port) {
-      get().showToast('warning', t('serial.needPort'))
+      if (!silent) get().showToast('warning', t('serial.needPort'))
       set({ panelView: 'serial', panelVisible: true })
       return
     }
@@ -938,7 +950,7 @@ export const useApp = create<AppStore>((set, get) => ({
     if (!exists) {
       const message = t('serial.portNotFound', { port })
       set((s) => ({ monitor: { ...s.monitor, running: false, error: message } }))
-      get().showToast('error', message)
+      if (!silent) get().showToast('error', message)
       return
     }
     if (get().settings.arduino.port.toUpperCase() !== port.toUpperCase()) {
@@ -947,40 +959,47 @@ export const useApp = create<AppStore>((set, get) => ({
     try {
       await window.api.monitor.start(port, get().settings.arduino.baud)
       set((s) => ({ monitor: { ...s.monitor, running: true, port, error: undefined } }))
-      get().showToast('success', t('toast.monitorStarted', { port }))
+      if (!silent) get().showToast('success', t('toast.monitorStarted', { port }))
     } catch (err) {
       const message = (err as Error).message || t('serial.openFailed')
       set((s) => ({ monitor: { ...s.monitor, running: false, error: message } }))
-      get().showToast('error', message)
+      if (!silent) get().showToast('error', message)
     }
   },
 
   reconnectAfterUpload: async (previousPort) => {
-    const t = get().t()
-    const before = new Set(get().serialPorts.map((entry) => entry.port.toUpperCase()))
-    const deadline = Date.now() + 12_000
-    while (Date.now() < deadline) {
-      await delay(800)
-      await get().refreshSerialPorts(true)
-      const ports = get().serialPorts
-      const same = ports.find((entry) => entry.port.toUpperCase() === previousPort.toUpperCase())
-      const fresh = ports.filter(
-        (entry) => !before.has(entry.port.toUpperCase()) && entry.port.toUpperCase() !== 'COM1',
-      )
-      const candidate =
-        same ||
-        fresh.find((entry) => USB_SERIAL_RE.test(entry.description || '')) ||
-        fresh[0]
-      if (!candidate) continue
+    await get().reconnectMonitor(previousPort, 12_000)
+  },
 
-      await get().updateSettings({ arduino: { port: candidate.port } })
-      set((s) => ({ monitor: { ...s.monitor, port: candidate.port, error: undefined } }))
+  reconnectMonitor: async (previousPort, timeoutMs = 10_000) => {
+    if (monitorReconnectInFlight) return
+    monitorReconnectInFlight = true
+    const t = get().t()
+    const deadline = Date.now() + timeoutMs
+    try {
+      // Give the board time to leave the bootloader and re-enumerate.
       await delay(1_200)
-      await get().startMonitor(candidate.port)
-      if (get().monitor.running) return
-      if (get().monitor.error) return
+      while (Date.now() < deadline) {
+        await get().refreshSerialPorts(true)
+        const ports = get().serialPorts
+        const candidate =
+          ports.find((entry) => entry.port.toUpperCase() === previousPort.toUpperCase()) ||
+          ports.find((entry) => entry.port.toUpperCase() !== 'COM1' && USB_SERIAL_RE.test(entry.description || '')) ||
+          ports.find((entry) => entry.port.toUpperCase() !== 'COM1')
+        if (candidate) {
+          if (get().settings.arduino.port.toUpperCase() !== candidate.port.toUpperCase()) {
+            await get().updateSettings({ arduino: { port: candidate.port } })
+          }
+          set((s) => ({ monitor: { ...s.monitor, port: candidate.port, error: undefined } }))
+          await get().startMonitor(candidate.port, true)
+          if (get().monitor.running) return
+        }
+        await delay(700)
+      }
+      get().showToast('warning', t('serial.reconnectFailed'))
+    } finally {
+      monitorReconnectInFlight = false
     }
-    get().showToast('warning', t('serial.reconnectFailed'))
   },
 
   stopMonitor: async () => {
