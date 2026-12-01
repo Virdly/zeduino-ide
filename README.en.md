@@ -23,9 +23,9 @@ Russian UI by default, English available; dark/light/fully custom themes.
 - **Cores** — core manager (install/remove), additional board-manager URLs (JSON), index update.
 - **Compile / upload** — `Verify` (Ctrl+B) and `Upload` (Ctrl+U), progress, flash/RAM usage, readable errors.
 - **Build terminal** — output panel with the whole arduino-cli log; a `Problems` tab with clickable errors.
-- **Serial monitor** — live COM-port list (auto-refreshed, disconnected ports disappear), DTR/RTS as in
-  Arduino IDE, baud rate, sending lines, line endings (`\n`, `\r\n`), auto-scroll, timestamps and
-  automatic reconnection after upload and when the COM number changes.
+- **Serial monitor** — live COM-port list (auto-refreshed, disconnected ports disappear), DTR without RTS
+  (keeps ESP32-S3 out of the bootloader), baud rate, sending lines, line endings (`\n`, `\r\n`),
+  auto-scroll, timestamps and automatic reconnection after upload and when the COM number changes.
 - **Libraries** — search/install/remove, install from ZIP, **extra library folders** (listed and used for builds).
 - **AI chat** — any OpenAI-compatible endpoint: base URL, key, model, custom system prompt, streaming.
 - **AI tools** — `read_file`, `edit_file` (targeted replacement), `write_file`, `create_file`, `delete_file`,

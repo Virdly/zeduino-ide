@@ -55,10 +55,12 @@ class NativeSerialBackend implements SerialBackend {
       path: this.path,
       baudRate: this.baud,
       autoOpen: false,
-      // Arduino IDE asserts DTR/RTS; some boards (RP2040/ESP32-S3 native USB)
-      // only send data when these lines are set.
+      // Arduino IDE asserts DTR (sketches often wait in `while (!Serial)`),
+      // but RTS must stay low: on ESP32-S3 USB-Serial/JTAG asserting RTS
+      // resets the chip or switches it to the bootloader, so the port
+      // disappears and no data is received.
       dtr: true,
-      rts: true,
+      rts: false,
       lock: true,
     })
     this.port = port
