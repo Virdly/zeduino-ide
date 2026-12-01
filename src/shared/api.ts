@@ -87,7 +87,7 @@ export interface ZedArduinoApi {
     coreUninstall(id: string): Promise<void>
     boards(): Promise<BoardEntry[]>
     ports(): Promise<ConnectedBoard[]>
-    serialPorts(): Promise<SerialPortInfo[]>
+    serialPorts(force?: boolean): Promise<SerialPortInfo[]>
     boardDetails(fqbn: string): Promise<BoardDetails>
     compile(req: CompileRequest): Promise<CompileResult>
     upload(req: UploadRequest): Promise<void>

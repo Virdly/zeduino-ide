@@ -23,6 +23,7 @@ import type {
 import { ArduinoService } from './arduino'
 import { AiService } from './ai'
 import { SerialMonitorService } from './serial'
+import { serialPortExists } from './serialPorts'
 import { DEFAULT_SETTINGS, settingsStore } from './settings'
 import { WorkspaceService } from './workspace'
 
@@ -331,7 +332,7 @@ function registerIpc(): void {
   handle(IPC.arduinoCoreUninstall, (id: string) => arduino.coreUninstall(id))
   handle(IPC.arduinoBoards, (): Promise<BoardEntry[]> => arduino.boards())
   handle(IPC.arduinoPorts, (): Promise<ConnectedBoard[]> => arduino.ports())
-  handle(IPC.arduinoSerialPorts, (): Promise<SerialPortInfo[]> => arduino.serialPorts())
+  handle(IPC.arduinoSerialPorts, (force?: boolean): Promise<SerialPortInfo[]> => arduino.serialPorts(force))
   handle(IPC.arduinoBoardDetails, (fqbn: string): Promise<BoardDetails> => arduino.boardDetails(fqbn))
   handle(IPC.arduinoCompile, async (req: CompileRequest): Promise<CompileResult> => {
     const sketchDir = req.sketchDir || workspace.getRoot()
@@ -364,6 +365,12 @@ function registerIpc(): void {
 
   /* ---------------------------------------------------------------- monitor */
   handle(IPC.monitorStart, async (port: string, baud: number) => {
+    if (!port) throw new Error('Не выбран порт')
+    if (!(await serialPortExists(port))) {
+      throw new Error(
+        `Порт ${port} не найден. Плата отключена или получила другой COM-номер — обновите список портов.`,
+      )
+    }
     await monitor.start(port, baud)
     return true
   })

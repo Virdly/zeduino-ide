@@ -38,29 +38,45 @@ class NativeSerialBackend implements SerialBackend {
   readonly kind = 'native' as const
   readonly supportsWrite = true
   private port: SerialPortLike | null = null
+  private stopping = false
 
   constructor(
     private path: string,
     private baud: number,
     private onData: EmitData,
     private onError: (err: Error) => void,
+    private onClose: (err?: Error) => void,
     private SerialPortCtor: new (opts: Record<string, unknown>) => SerialPortLike,
   ) {}
 
   async start(): Promise<void> {
-    const port = new this.SerialPortCtor({ path: this.path, baudRate: this.baud, autoOpen: false })
-    this.port = port
-    await new Promise<void>((resolve, reject) => {
-      port.open((err) => (err ? reject(err) : resolve()))
+    this.stopping = false
+    const port = new this.SerialPortCtor({
+      path: this.path,
+      baudRate: this.baud,
+      autoOpen: false,
+      // Arduino IDE asserts DTR/RTS; some boards (RP2040/ESP32-S3 native USB)
+      // only send data when these lines are set.
+      dtr: true,
+      rts: true,
+      lock: true,
     })
+    this.port = port
     port.on('data', (chunk) => {
       const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk)
       this.onData({ port: this.path, text, kind: 'data' })
     })
     port.on('error', (err) => this.onError(err instanceof Error ? err : new Error(String(err))))
+    port.on('close', () => {
+      if (!this.stopping) this.onClose(new Error('Порт закрыт — плата отключена или перезагрузилась'))
+    })
+    await new Promise<void>((resolve, reject) => {
+      port.open((err) => (err ? reject(err) : resolve()))
+    })
   }
 
   async stop(): Promise<void> {
+    this.stopping = true
     const port = this.port
     this.port = null
     if (!port) return
@@ -111,6 +127,7 @@ export class SerialMonitorService {
         baud,
         (e) => this.emitData(e),
         (err) => this.handleError(err),
+        (err) => this.handlePortClosed(err),
         native.SerialPort,
       )
     } else {
@@ -133,6 +150,15 @@ export class SerialMonitorService {
 
   private handleError(err: Error): void {
     this.emitData({ port: this.state.port || '', text: `\r\n[ошибка порта] ${err.message}\r\n`, kind: 'error' })
+  }
+
+  private handlePortClosed(err?: Error): void {
+    if (!this.state.running) return
+    const message = err?.message || 'Порт закрыт — проверьте подключение платы'
+    this.state = { running: false, port: this.state.port, baud: this.state.baud, error: message }
+    this.emitData({ port: this.state.port || '', text: `\r\n[порт закрыт] ${message}\r\n`, kind: 'error' })
+    this.emitState(this.state)
+    this.backend = null
   }
 
   async stop(): Promise<void> {

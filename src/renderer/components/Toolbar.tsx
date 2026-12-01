@@ -22,12 +22,14 @@ export function Toolbar() {
   const project = useApp((s) => s.project)
   const settings = useApp((s) => s.settings)
   const ports = useApp((s) => s.ports)
+  const serialPorts = useApp((s) => s.serialPorts)
   const running = useApp((s) => s.running)
   const monitor = useApp((s) => s.monitor)
   const cliStatus = useApp((s) => s.cliStatus)
   const setDialog = useApp((s) => s.setDialog)
   const setPort = useApp((s) => s.setPort)
   const refreshPorts = useApp((s) => s.refreshPorts)
+  const refreshSerialPorts = useApp((s) => s.refreshSerialPorts)
   const compile = useApp((s) => s.compile)
   const upload = useApp((s) => s.upload)
   const toggleMonitor = useApp((s) => s.toggleMonitor)
@@ -38,7 +40,9 @@ export function Toolbar() {
   const setStatusText = useApp((s) => s.setStatusText)
 
   const portValue = settings.arduino.port
-  const portKnown = ports.some((p) => p.port === portValue)
+  const boardNameByPort = new Map(
+    ports.filter((entry) => entry.boardName).map((entry) => [entry.port.toUpperCase(), entry.boardName as string]),
+  )
 
   const openFolder = () => void useApp.getState().projectOpenDialog()
 
@@ -89,21 +93,27 @@ export function Toolbar() {
           onChange={(e) => setPort(e.target.value)}
         >
           {!portValue && <option value="">{t('toolbar.selectPort')}</option>}
-          {!portKnown && portValue && <option value={portValue}>{portValue}</option>}
-          {ports.map((p) => (
+          {serialPorts.map((p) => (
             <option key={p.port} value={p.port}>
               {p.port}
-              {p.boardName ? ` · ${p.boardName}` : ''}
+              {boardNameByPort.get(p.port.toUpperCase())
+                ? ` · ${boardNameByPort.get(p.port.toUpperCase())}`
+                : p.description
+                  ? ` · ${p.description}`
+                  : ''}
             </option>
           ))}
-          {ports.length === 0 && !portValue && <option value="">{t('toolbar.noPorts')}</option>}
+          {serialPorts.length === 0 && <option value="">{t('toolbar.noPorts')}</option>}
         </select>
         <button
           className="icon-btn"
-          title={t('common.refresh')}
+          title={t('serial.refreshPorts')}
           onClick={() => {
             setStatusText(t('common.loading'))
-            void refreshPorts().finally(() => setStatusText(''))
+            void (async () => {
+              await refreshSerialPorts(true)
+              await refreshPorts()
+            })().finally(() => setStatusText(''))
           }}
         >
           <RefreshCw size={13} />

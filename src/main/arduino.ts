@@ -17,6 +17,7 @@ import type {
 } from '../shared/types'
 import { settingsStore } from './settings'
 import type { SerialBackend } from './serial'
+import { describePort, listSerialPorts } from './serialPorts'
 import { downloadFile, extractZip, pathExists, runCommand, slugify, spawnStream, stripAnsi, type StreamHandle } from './util'
 
 const CLI_FALLBACK_VERSIONS = ['1.2.2', '1.1.1', '1.0.4']
@@ -372,27 +373,12 @@ export class ArduinoService {
     return out.sort((a, b) => a.port.localeCompare(b.port))
   }
 
-  async serialPorts(): Promise<SerialPortInfo[]> {
-    if (await pathExists(this.cliBinary)) {
-      try {
-        const ports = await this.ports()
-        if (ports.length) return ports.map((p) => ({ port: p.port, description: p.boardName || p.protocol }))
-      } catch {
-        /* fall back to windows enumeration */
-      }
-    }
-    try {
-      const res = await runCommand('powershell.exe', ['-NoProfile', '-Command', '[System.IO.Ports.SerialPort]::GetPortNames()'], {
-        timeoutMs: 10_000,
-      })
-      return res.stdout
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter(Boolean)
-        .map((port) => ({ port }))
-    } catch {
-      return []
-    }
+  async serialPorts(force = true): Promise<SerialPortInfo[]> {
+    const live = await listSerialPorts(force)
+    return live.map((entry) => ({
+      port: entry.path,
+      description: describePort(entry),
+    }))
   }
 
   async boardDetails(fqbn: string): Promise<BoardDetails> {

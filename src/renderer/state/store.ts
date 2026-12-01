@@ -10,9 +10,17 @@ import type {
   ConnectedBoard,
   FileNode,
   ProjectInfo,
+  SerialPortInfo,
   WorkspaceSearchResult,
 } from '../../shared/types'
 import { createTranslator } from '../i18n'
+
+const USB_SERIAL_RE = /(usb|ch340|ch341|cp210|ftdi|silicon|prolific|wch|arduino|esp|rp2040|pico|acm|cmsis)/i
+let lastDisconnectedPort = ''
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
 
 export type SidebarView = 'files' | 'search' | 'boards' | 'libraries'
 export type PanelView = 'output' | 'serial' | 'problems' | 'terminal'
@@ -109,6 +117,7 @@ export interface AppStore {
   statusText: string
   monitor: MonitorUiState
   ports: ConnectedBoard[]
+  serialPorts: SerialPortInfo[]
   boards: BoardEntry[]
   boardDetails: BoardDetails | null
   cliStatus: CliStatus | null
@@ -161,6 +170,8 @@ export interface AppStore {
   loadArduinoData(force?: boolean): Promise<void>
   ensureCli(): Promise<void>
   refreshPorts(): Promise<void>
+  refreshSerialPorts(force?: boolean): Promise<void>
+  reconnectAfterUpload(previousPort: string): Promise<void>
   setBoard(fqbn: string): Promise<void>
   setPort(port: string): void
   setBaud(baud: number): Promise<void>
@@ -170,7 +181,7 @@ export interface AppStore {
   upload(): Promise<void>
   cancelRun(): Promise<void>
   toggleMonitor(): Promise<void>
-  startMonitor(): Promise<void>
+  startMonitor(portOverride?: string): Promise<void>
   stopMonitor(): Promise<void>
   sendSerial(text: string): Promise<void>
   clearSerial(): void
@@ -246,6 +257,7 @@ export const useApp = create<AppStore>((set, get) => ({
   statusText: '',
   monitor: { running: false, port: '', baud: 9600, buffer: '', timestamps: false, autoScroll: true },
   ports: [],
+  serialPorts: [],
   boards: [],
   boardDetails: null,
   cliStatus: null,
@@ -263,6 +275,7 @@ export const useApp = create<AppStore>((set, get) => ({
       const [settings, current, recent] = await Promise.all([api.settings.get(), api.project.current().catch(() => null), api.project.recent()])
       set({ settings, project: current, recent, ready: true, monitor: { ...get().monitor, baud: settings.arduino.baud, port: settings.arduino.port } })
       get().applyTheme()
+      void get().refreshSerialPorts(true)
       if (current) {
         await get().refreshTree()
         if (current.isSketch && current.sketchName) await get().openFile(`${current.sketchName}.ino`)
@@ -298,6 +311,10 @@ export const useApp = create<AppStore>((set, get) => ({
     api.monitor.onState((e) => {
       const state = get().monitor
       set({ monitor: { ...state, running: e.running, port: e.port ?? state.port, baud: e.baud ?? state.baud, error: e.error } })
+      if (!e.running && e.error) {
+        get().showToast('error', e.error)
+        void get().refreshSerialPorts()
+      }
     })
     api.project.onChanged((info) => {
       set({ project: info, tabs: [], activePath: null, tree: [], searchResults: [] })
@@ -314,6 +331,10 @@ export const useApp = create<AppStore>((set, get) => ({
     api.app.onMenu((action) => get().runAction(action))
 
     void get().loadArduinoData()
+    void get().refreshSerialPorts(true)
+    setInterval(() => {
+      void get().refreshSerialPorts()
+    }, 2000)
     setInterval(() => {
       if (!get().running && get().cliStatus?.installed) void get().refreshPorts()
     }, 7000)
@@ -711,12 +732,58 @@ export const useApp = create<AppStore>((set, get) => ({
   },
 
   refreshPorts: async () => {
+    void get().refreshSerialPorts()
     if (!get().cliStatus?.installed) return
     try {
       const ports = await window.api.arduino.ports()
       set({ ports })
     } catch {
       /* ignore */
+    }
+  },
+
+  refreshSerialPorts: async (force = false) => {
+    try {
+      const list = await window.api.arduino.serialPorts(force)
+      const previous = get().serialPorts
+      set({ serialPorts: list })
+
+      // A monitor owns its port; unplug/close is reported by the main process.
+      if (get().monitor.running) return
+
+      const current = get().settings.arduino.port
+      const present = new Set(list.map((entry) => entry.port.toUpperCase()))
+      const stillThere = !!current && present.has(current.toUpperCase())
+
+      if (current && !stillThere) {
+        set((s) => ({ monitor: { ...s.monitor, port: '', error: s.monitor.error } }))
+        await get().updateSettings({ arduino: { port: '' } })
+        if (lastDisconnectedPort !== current) {
+          lastDisconnectedPort = current
+          get().showToast('warning', get().t()('serial.portDisconnected', { port: current }))
+        }
+      } else if (stillThere) {
+        lastDisconnectedPort = ''
+      }
+
+      if (!get().settings.arduino.port) {
+        const before = new Set(previous.map((entry) => entry.port.toUpperCase()))
+        const fresh = list.filter(
+          (entry) => !before.has(entry.port.toUpperCase()) && entry.port.toUpperCase() !== 'COM1',
+        )
+        const nonBuiltin = list.filter((entry) => entry.port.toUpperCase() !== 'COM1')
+        const candidate =
+          fresh.find((entry) => USB_SERIAL_RE.test(entry.description || '')) ||
+          (fresh.length === 1 ? fresh[0] : undefined) ||
+          (previous.length === 0 && nonBuiltin.length === 1 ? nonBuiltin[0] : undefined)
+        if (candidate) {
+          await get().updateSettings({ arduino: { port: candidate.port } })
+          set((s) => ({ monitor: { ...s.monitor, port: candidate.port, error: undefined } }))
+          lastDisconnectedPort = ''
+        }
+      }
+    } catch (err) {
+      console.warn('[store] serial ports refresh failed', err)
     }
   },
 
@@ -739,8 +806,12 @@ export const useApp = create<AppStore>((set, get) => ({
   },
 
   setPort: (port) => {
+    const state = get()
+    if (state.monitor.running && port && port.toUpperCase() !== state.monitor.port.toUpperCase()) {
+      void state.stopMonitor()
+    }
     void get().updateSettings({ arduino: { port } })
-    set((s) => ({ monitor: { ...s.monitor, port } }))
+    set((s) => ({ monitor: { ...s.monitor, port, error: undefined } }))
   },
 
   setBaud: async (baud) => {
@@ -827,12 +898,7 @@ export const useApp = create<AppStore>((set, get) => ({
         verbose: settings.arduino.compileVerbose,
       })
       get().showToast('success', t('toast.uploadOk'))
-      const isSerialPort = /^COM\d+/i.test(settings.arduino.port)
-      if (isSerialPort) {
-        setTimeout(() => {
-          void get().startMonitor().catch(() => undefined)
-        }, 700)
-      }
+      void get().reconnectAfterUpload(settings.arduino.port)
     } catch (err) {
       get().pushOutput(`\n${(err as Error).message}\n`, 'system')
       get().showToast('error', (err as Error).message)
@@ -855,21 +921,66 @@ export const useApp = create<AppStore>((set, get) => ({
     else await get().startMonitor()
   },
 
-  startMonitor: async () => {
-    const { settings, monitor } = get()
+  startMonitor: async (portOverride?: string) => {
     const t = get().t()
-    const port = settings.arduino.port || monitor.port
+    const port = (portOverride || get().settings.arduino.port || get().monitor.port).trim()
     if (!port) {
       get().showToast('warning', t('serial.needPort'))
+      set({ panelView: 'serial', panelVisible: true })
       return
     }
-    set({ monitor: { ...monitor, buffer: monitor.buffer, port }, panelView: 'serial', panelVisible: true })
+    set({ panelView: 'serial', panelVisible: true, monitor: { ...get().monitor, port, error: undefined } })
+
+    // Never try to open a port that is no longer present (unplugged board,
+    // or the board re-enumerated under another COM number after upload).
+    await get().refreshSerialPorts(true)
+    const exists = get().serialPorts.some((entry) => entry.port.toUpperCase() === port.toUpperCase())
+    if (!exists) {
+      const message = t('serial.portNotFound', { port })
+      set((s) => ({ monitor: { ...s.monitor, running: false, error: message } }))
+      get().showToast('error', message)
+      return
+    }
+    if (get().settings.arduino.port.toUpperCase() !== port.toUpperCase()) {
+      get().setPort(port)
+    }
     try {
-      await window.api.monitor.start(port, settings.arduino.baud)
+      await window.api.monitor.start(port, get().settings.arduino.baud)
+      set((s) => ({ monitor: { ...s.monitor, running: true, port, error: undefined } }))
       get().showToast('success', t('toast.monitorStarted', { port }))
     } catch (err) {
-      get().showToast('error', (err as Error).message)
+      const message = (err as Error).message || t('serial.openFailed')
+      set((s) => ({ monitor: { ...s.monitor, running: false, error: message } }))
+      get().showToast('error', message)
     }
+  },
+
+  reconnectAfterUpload: async (previousPort) => {
+    const t = get().t()
+    const before = new Set(get().serialPorts.map((entry) => entry.port.toUpperCase()))
+    const deadline = Date.now() + 12_000
+    while (Date.now() < deadline) {
+      await delay(800)
+      await get().refreshSerialPorts(true)
+      const ports = get().serialPorts
+      const same = ports.find((entry) => entry.port.toUpperCase() === previousPort.toUpperCase())
+      const fresh = ports.filter(
+        (entry) => !before.has(entry.port.toUpperCase()) && entry.port.toUpperCase() !== 'COM1',
+      )
+      const candidate =
+        same ||
+        fresh.find((entry) => USB_SERIAL_RE.test(entry.description || '')) ||
+        fresh[0]
+      if (!candidate) continue
+
+      await get().updateSettings({ arduino: { port: candidate.port } })
+      set((s) => ({ monitor: { ...s.monitor, port: candidate.port, error: undefined } }))
+      await delay(1_200)
+      await get().startMonitor(candidate.port)
+      if (get().monitor.running) return
+      if (get().monitor.error) return
+    }
+    get().showToast('warning', t('serial.reconnectFailed'))
   },
 
   stopMonitor: async () => {

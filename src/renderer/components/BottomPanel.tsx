@@ -107,12 +107,14 @@ function SerialView() {
   const monitor = useApp((s) => s.monitor)
   const settings = useApp((s) => s.settings)
   const ports = useApp((s) => s.ports)
+  const serialPorts = useApp((s) => s.serialPorts)
   const setBaud = useApp((s) => s.setBaud)
   const setPort = useApp((s) => s.setPort)
   const startMonitor = useApp((s) => s.startMonitor)
   const stopMonitor = useApp((s) => s.stopMonitor)
   const sendSerial = useApp((s) => s.sendSerial)
   const clearSerial = useApp((s) => s.clearSerial)
+  const refreshSerialPorts = useApp((s) => s.refreshSerialPorts)
   const refreshPorts = useApp((s) => s.refreshPorts)
   const updateSettings = useApp((s) => s.updateSettings)
   const [draft, setDraft] = useState('')
@@ -125,11 +127,13 @@ function SerialView() {
     if (el) el.scrollTop = el.scrollHeight
   }, [monitor.buffer, monitor.autoScroll])
 
-  const portsList = useMemo(() => {
-    const list = ports.map((p) => p.port)
-    if (settings.arduino.port && !list.includes(settings.arduino.port)) list.push(settings.arduino.port)
-    return list
-  }, [ports, settings.arduino.port])
+  const boardNameByPort = useMemo(
+    () =>
+      new Map(
+        ports.filter((entry) => entry.boardName).map((entry) => [entry.port.toUpperCase(), entry.boardName as string]),
+      ),
+    [ports],
+  )
 
   const send = () => {
     if (!draft.trim() && settings.arduino.monitorLineEnding === 'none') return
@@ -143,11 +147,17 @@ function SerialView() {
       <div className="serial-toolbar">
         <select className="select" value={settings.arduino.port} onChange={(e) => setPort(e.target.value)}>
           {!settings.arduino.port && <option value="">{t('serial.noPort')}</option>}
-          {portsList.map((port) => (
-            <option key={port} value={port}>
-              {port}
+          {serialPorts.map((entry) => (
+            <option key={entry.port} value={entry.port}>
+              {entry.port}
+              {boardNameByPort.get(entry.port.toUpperCase())
+                ? ` · ${boardNameByPort.get(entry.port.toUpperCase())}`
+                : entry.description
+                  ? ` · ${entry.description}`
+                  : ''}
             </option>
           ))}
+          {serialPorts.length === 0 && <option value="">{t('serial.noPorts')}</option>}
         </select>
         <select className="select" value={settings.arduino.baud} onChange={(e) => void setBaud(Number(e.target.value))}>
           {[9600, 19200, 38400, 57600, 74880, 115200, 230400, 250000, 500000, 1000000].map((baud) => (
@@ -161,15 +171,26 @@ function SerialView() {
             <CircleStop size={12} /> {t('serial.disconnect')}
           </button>
         ) : (
-          <button className="btn primary small" onClick={() => void startMonitor()} disabled={!settings.arduino.port}>
+          <button className="btn primary small" onClick={() => void startMonitor()} disabled={!settings.arduino.port || serialPorts.length === 0}>
             <Plug size={12} /> {t('serial.connect')}
           </button>
         )}
-        <button className="icon-btn" title={t('common.refresh')} onClick={() => void refreshPorts()}>
+        <button
+          className="icon-btn"
+          title={t('serial.refreshPorts')}
+          onClick={() => {
+            void (async () => {
+              await refreshSerialPorts(true)
+              await refreshPorts()
+            })()
+          }}
+        >
           <RefreshCw size={13} />
         </button>
         <span className={`badge ${monitor.running ? 'success' : ''}`}>
-          {monitor.running ? t('serial.connected', { port: settings.arduino.port }) : t('serial.disconnected')}
+          {monitor.running
+            ? t('serial.connected', { port: monitor.port || settings.arduino.port })
+            : t('serial.disconnected')}
         </span>
         <div className="spacer" />
         <label className="row" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
@@ -184,6 +205,28 @@ function SerialView() {
           <Trash2 size={13} />
         </button>
       </div>
+      {monitor.error && !monitor.running && (
+        <div className="serial-error" role="alert">
+          <AlertTriangle size={13} />
+          <span className="serial-error-text">{monitor.error}</span>
+          <button
+            type="button"
+            className="btn small"
+            disabled={!settings.arduino.port || serialPorts.length === 0}
+            onClick={() => void startMonitor()}
+          >
+            {t('serial.retry')}
+          </button>
+          <button
+            type="button"
+            className="icon-btn sm"
+            title={t('serial.refreshPorts')}
+            onClick={() => void refreshSerialPorts(true)}
+          >
+            <RefreshCw size={12} />
+          </button>
+        </div>
+      )}
       <div className="serial-log" ref={logRef}>
         {monitor.buffer ? monitor.buffer : <span className="sys">{`${t('serial.empty')}\n`}</span>}
       </div>

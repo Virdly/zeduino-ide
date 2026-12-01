@@ -1178,3 +1178,20 @@
   }
 }
 
+
+/* ------------------------------------------------------------- port errors */
+.serial-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--error-soft);
+  color: var(--error);
+  font-size: 12px;
+}
+.serial-error-text {
+  flex: 1;
+  min-width: 0;
+}
